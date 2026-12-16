@@ -1,21 +1,25 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "respacer"
-version = "0.1.1"
+version = "0.2.0"
 description = "Fix missing spaces in text mangled by PDF-to-Word conversion, while preserving formatting."
 readme = "README.md"
-requires-python = ">=3.8"
-license = { text = "MIT" }
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Abhishek Singh" }
 ]
 keywords = ["pdf", "docx", "word", "text-processing", "nlp", "word-segmentation"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3 :: Only",
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: End Users/Desktop",
+    "Topic :: Office/Business :: Office Suites",
     "Operating System :: OS Independent",
     "Topic :: Text Processing :: General",
 ]
@@ -27,11 +31,25 @@ dependencies = [
 [project.optional-dependencies]
 pdf = ["pdfplumber>=0.11.0"]
 llm = ["requests>=2.31.0"]
-dev = ["pytest>=7.0"]
-all = ["pdfplumber>=0.11.0", "requests>=2.31.0", "pytest>=7.0"]
+dev = ["pytest>=7.0", "ruff>=0.6", "pdfplumber>=0.11.0", "requests>=2.31.0"]
+all = ["pdfplumber>=0.11.0", "requests>=2.31.0"]
+
+[project.urls]
+Homepage = "https://github.com/abhi1628/respacer"
+Issues = "https://github.com/abhi1628/respacer/issues"
 
 [project.scripts]
 respacer = "respacer.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["respacer*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]

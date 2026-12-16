@@ -3,23 +3,28 @@ llm_enhancer.py
 ----------------
 OPTIONAL second pass. The dictionary segmenter (segmenter.py) is fast,
 free, and requires no API key, but it deliberately refuses to guess on
-low-confidence tokens (proper nouns, jargon, ambiguous acronyms like the
-CamelCase-vs-broken-title problem). This module sends ONLY those
-unresolved paragraphs to an LLM (via Groq, since it's fast/cheap) for a
-context-aware fix.
+low-confidence tokens (proper nouns, jargon). This module sends ONLY the
+paragraphs that are still broken after that pass to an LLM (via Groq's
+OpenAI-compatible API) for a context-aware fix.
 
-This is intentionally NOT used by default. Nothing in this package makes
-a network call unless you explicitly pass an API key.
+The LLM's answer is accepted only if it differs from the input by added
+spaces and nothing else. Any other edit (a changed letter, dropped word,
+added quote marks or preamble) is thrown away and the local result kept,
+so the LLM can never rewrite your text.
+
+Nothing in this package makes a network call unless you pass an API key.
 """
 
-import json
-import requests
+import os
+import re
 
+from .detector import DEFAULT_MIN_LENGTH, is_protected_chunk, needs_respacing
 from .segmenter import respace_text
-from .detector import needs_respacing, DEFAULT_MIN_LENGTH
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-DEFAULT_MODEL = "llama-3.1-8b-instant"
+# Groq retires models from time to time; override with --model or the
+# RESPACER_LLM_MODEL environment variable if this one is gone.
+DEFAULT_MODEL = os.environ.get("RESPACER_LLM_MODEL", "llama-3.1-8b-instant")
 
 _SYSTEM_PROMPT = (
     "You fix missing spaces in text that was badly extracted from a PDF. "
@@ -29,24 +34,44 @@ _SYSTEM_PROMPT = (
     "Return ONLY the corrected text, nothing else -- no preamble, no explanation."
 )
 
+_WS_RE = re.compile(r"\s+")
+_LETTERS_RE = re.compile(r"[^\W\d_]+")
+
+
+def only_spaces_added(original: str, candidate: str) -> bool:
+    """True if `candidate` is `original` with extra spaces and no other change."""
+    if _WS_RE.sub("", original) != _WS_RE.sub("", candidate):
+        return False
+    i = 0
+    for ch in candidate:
+        if i < len(original) and ch == original[i]:
+            i += 1
+        elif ch != " ":
+            return False
+    return i == len(original)
+
 
 def _still_broken(text: str, min_length: int) -> bool:
     """Check whether a paragraph still contains an unresolved glued token."""
-    for token in text.split():
-        cleaned = "".join(ch for ch in token if ch.isalpha())
-        if needs_respacing(cleaned, min_length=min_length):
+    for chunk in text.split():
+        if is_protected_chunk(chunk):
+            continue
+        if any(needs_respacing(t, min_length=min_length) for t in _LETTERS_RE.findall(chunk)):
             return True
     return False
 
 
 def enhance_paragraph(text: str, api_key: str, model: str = DEFAULT_MODEL, timeout: int = 30) -> str:
     """
-    Send a single paragraph to Groq for a context-aware space fix.
-    Only call this on paragraphs the dictionary pass couldn't resolve --
-    it costs tokens and is slower than the local segmenter.
+    Send a single paragraph to Groq for a context-aware space fix and return
+    the raw answer. Prefer `enhance_if_still_broken`, which also validates it.
     """
     if not api_key:
         raise ValueError("A Groq API key is required for LLM enhancement.")
+    try:
+        import requests
+    except ImportError as exc:  # pragma: no cover - depends on environment
+        raise ImportError("LLM mode needs the 'requests' package: pip install respacer[llm]") from exc
 
     resp = requests.post(
         GROQ_URL,
@@ -66,6 +91,30 @@ def enhance_paragraph(text: str, api_key: str, model: str = DEFAULT_MODEL, timeo
     return data["choices"][0]["message"]["content"].strip()
 
 
+def enhance_if_still_broken(
+    text: str,
+    api_key: str,
+    min_length: int = DEFAULT_MIN_LENGTH,
+    model: str = DEFAULT_MODEL,
+) -> str:
+    """
+    Ask the LLM about `text` only if it still has a suspicious token, and
+    return its answer only if it adds spaces and changes nothing else.
+    On any network/API error, or a rejected answer, return `text` unchanged.
+    """
+    if not _still_broken(text, min_length):
+        return text
+    try:
+        answer = enhance_paragraph(text, api_key=api_key, model=model)
+    except Exception:  # network error, HTTP error, bad JSON: keep local result
+        return text
+    # Keep the paragraph's own leading/trailing whitespace.
+    lead = text[: len(text) - len(text.lstrip())]
+    trail = text[len(text.rstrip()) :]
+    answer = lead + answer + trail
+    return answer if only_spaces_added(text, answer) else text
+
+
 def respace_text_with_llm(
     text: str,
     api_key: str,
@@ -74,15 +123,7 @@ def respace_text_with_llm(
 ) -> str:
     """
     Hybrid pipeline: run the free dictionary segmenter first, and only
-    fall back to the LLM for paragraphs that are still broken afterward.
-    This keeps API usage (and cost) proportional to how ambiguous the
-    document actually is, rather than sending everything to the LLM.
+    fall back to the LLM for text that is still broken afterward.
     """
     fixed = respace_text(text, min_length=min_length)
-    if _still_broken(fixed, min_length=min_length):
-        try:
-            return enhance_paragraph(fixed, api_key=api_key, model=model)
-        except requests.RequestException:
-            # Network/API failure -- fall back to the local best-effort result
-            return fixed
-    return fixed
+    return enhance_if_still_broken(fixed, api_key, min_length=min_length, model=model)

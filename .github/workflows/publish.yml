@@ -18,11 +18,23 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install build tool
-        run: pip install build
+      - name: Run tests before publishing
+        run: |
+          pip install -e ".[dev]"
+          pytest -q
+
+      - name: Check the release tag matches the package version
+        run: |
+          VERSION=$(python -c "import respacer; print(respacer.__version__)")
+          TAG="${GITHUB_REF_NAME#v}"
+          if [ "$VERSION" != "$TAG" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package version $VERSION"; exit 1
+          fi
 
       - name: Build package
-        run: python -m build
+        run: |
+          pip install build
+          python -m build
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
